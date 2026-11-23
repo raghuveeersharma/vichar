@@ -1,5 +1,6 @@
 import toast from "react-hot-toast";
 import api from "./axios";
+import { DELETE, UPDATE, listQueue } from "./outbox";
 
 // The `:folderId` value that means "notes in no folder". Matches the literal the
 // API accepts for `?folder=`, so the route param can be forwarded as-is.
@@ -16,7 +17,24 @@ export const createFolder = (name) =>
 export const renameFolder = (id, name) =>
   api.patch(`/folders/${id}`, { name }).then((res) => res.data.folder);
 
-export const deleteFolder = (id) => api.delete(`/folders/${id}`);
+/**
+ * The server refuses to delete a folder that still holds notes, but it cannot count
+ * the ones that are only on this device. Same rule, same wording, applied here.
+ */
+export async function deleteFolder(owner, id) {
+  const count = (await listQueue(owner)).filter(
+    ({ kind, payload }) =>
+      kind !== DELETE && kind !== UPDATE && payload.folder === id
+  ).length;
+  if (count) {
+    throw new LocalFolderError(
+      `This folder still has ${count} ${count === 1 ? "note" : "notes"} saved only on this device`
+    );
+  }
+  return api.delete(`/folders/${id}`);
+}
+
+class LocalFolderError extends Error {}
 
 // Shared because the interesting folder failures are all ones where the server's
 // own message is better than anything the client could invent: 409 says either
@@ -30,6 +48,10 @@ export function reportFolderError(error, fallback) {
   if (error.response?.status === 401) return;
   if (error.response?.status === 429) {
     toast.error("Rate limit exceeded. Please try again later.");
+    return;
+  }
+  if (error instanceof LocalFolderError) {
+    toast.error(error.message);
     return;
   }
   toast.error(error.response?.data?.message || fallback);

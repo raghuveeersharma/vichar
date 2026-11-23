@@ -28,6 +28,7 @@ import {
 import useCachedQuery from "../hooks/useCachedQuery";
 import useOnline from "../hooks/useOnline";
 import { FOLDERS, notesKey } from "../libs/cache";
+import { useAuth } from "../context/auth-context";
 
 // One folder's notes. `/folder/unfiled` is the same page for notes that belong to
 // no folder: it has a name and a note list like any other view, but nothing to
@@ -36,6 +37,7 @@ const FolderPage = () => {
   const { folderId } = useParams();
   const navigate = useNavigate();
   const online = useOnline();
+  const { user } = useAuth();
   const isUnfiled = folderId === UNFILED;
 
   const [renaming, setRenaming] = useState(false);
@@ -135,7 +137,7 @@ const FolderPage = () => {
 
   const handleDelete = async () => {
     try {
-      await deleteFolder(folderId);
+      await deleteFolder(user._id, folderId);
       patchFolders((prev) => prev.filter((f) => f._id !== folderId));
       toast.success("Folder deleted");
       navigate("/", { replace: true });

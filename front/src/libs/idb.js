@@ -2,7 +2,8 @@
 // there is only ever one connection and one version to migrate:
 //
 //   entries — cached API responses, keyed by owner + resource name
-//   outbox  — writes made while offline, replayed on reconnect
+//   outbox  — everything the server does not have: writes waiting to be replayed,
+//             and notes the user chose to keep on this device
 //
 // Everything here is fail-soft on purpose. IndexedDB is unavailable in Firefox's
 // private windows, can be evicted under storage pressure, and throws on some
@@ -99,6 +100,20 @@ export async function withStore(name, mode, work, fallback = null) {
   } catch (error) {
     console.warn(`Offline cache ${mode} on "${name}" failed:`, error);
     return fallback;
+  }
+}
+
+/**
+ * Asks the browser not to evict this data. Without it IndexedDB is "best effort",
+ * and a device short on space may clear it — taking unsent and device-only notes,
+ * which have no other copy. Browsers are free to refuse, so nothing depends on it.
+ */
+export async function requestPersistence() {
+  try {
+    if (await navigator.storage?.persisted?.()) return;
+    await navigator.storage?.persist?.();
+  } catch (error) {
+    console.warn("Persistent storage unavailable:", error);
   }
 }
 

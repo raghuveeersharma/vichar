@@ -15,7 +15,10 @@ import { FOLDERS } from "../libs/cache";
 const FolderSelect = ({ value, onChange, disabled = false }) => {
   const { data, loading } = useCachedQuery(FOLDERS, fetchFolders, {
     staleTime: 60_000,
-    onError: (error) => reportFolderError(error, "Failed to load folders"),
+    onError: (error, { cached }) => {
+      if (cached && !error.response) return;
+      reportFolderError(error, "Failed to load folders");
+    },
   });
 
   const folders = data?.folders ?? [];

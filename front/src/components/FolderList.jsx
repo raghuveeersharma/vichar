@@ -15,6 +15,7 @@ import {
 import useCachedQuery from "../hooks/useCachedQuery";
 import { FOLDERS } from "../libs/cache";
 import useOnline from "../hooks/useOnline";
+import { useAuth } from "../context/auth-context";
 
 // The folder strip above the note grid on the home page. Self-contained: it owns
 // its own fetch and all four mutations, so Home does not thread folder state
@@ -28,7 +29,10 @@ const FolderList = () => {
   // change far less often than note bodies.
   const { data, loading, setData } = useCachedQuery(FOLDERS, fetchFolders, {
     staleTime: 60_000,
-    onError: (error) => {
+    onError: (error, { cached }) => {
+      // The saved folders are on screen; a server that could not be reached is not
+      // worth a toast on every visit.
+      if (cached && !error.response) return;
       // A 429 here is already reported by Home's own banner for the same page
       // load, so this stays quiet rather than stacking a toast on top of it.
       if (error.response?.status !== 429) {
@@ -37,6 +41,7 @@ const FolderList = () => {
     },
   });
   const online = useOnline();
+  const { user } = useAuth();
   // null = closed. Otherwise { mode: "create" } or { mode: "rename", folder }.
   const [dialog, setDialog] = useState(null);
   // The folder awaiting delete confirmation, or null.
@@ -109,7 +114,7 @@ const FolderList = () => {
   const handleDelete = async () => {
     const folder = deleting;
     try {
-      await deleteFolder(folder._id);
+      await deleteFolder(user._id, folder._id);
       patchFolders((prev) => prev.filter((f) => f._id !== folder._id));
       toast.success("Folder deleted");
     } catch (error) {

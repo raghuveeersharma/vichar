@@ -5,6 +5,15 @@ import { useAuth } from "../context/auth-context";
 import useOnline from "../hooks/useOnline";
 import { countQueued, onQueueChange } from "../libs/outbox";
 import { flushOutbox } from "../libs/notes";
+import { warmOfflineCopy } from "../libs/localChanges";
+
+// How long to wait before trying a stopped flush again: doubling from the first to
+// the last, so a server that is down or rate limiting is not hammered.
+const RETRY_FIRST = 15_000;
+const RETRY_LAST = 5 * 60_000;
+
+// Lets the page's own requests go first, so this usually finds nothing to do.
+const WARM_DELAY = 4_000;
 
 /**
  * The connectivity bar, and the thing that actually sends the offline queue.
@@ -20,9 +29,8 @@ const SyncStatus = () => {
 
   const [pending, setPending] = useState(0);
   const [syncing, setSyncing] = useState(false);
-  // Guards against two flushes overlapping — the same request sent twice would
-  // create the same note twice.
   const busy = useRef(false);
+  const retryDelay = useRef(RETRY_FIRST);
 
   useEffect(() => {
     if (!owner) {
@@ -42,28 +50,41 @@ const SyncStatus = () => {
     };
   }, [owner]);
 
-  const sync = useCallback(async () => {
+  // `quiet` is for attempts nobody asked for: they report what got through, but
+  // not that it is still not working — the bar already says so.
+  const sync = useCallback(async ({ quiet = false } = {}) => {
     if (!owner || busy.current) return;
     busy.current = true;
     setSyncing(true);
     try {
-      const { sent, dropped, remaining } = await flushOutbox(owner);
+      const { sent, kept, copied, stopped } = await flushOutbox(owner);
+      retryDelay.current = stopped
+        ? Math.min(retryDelay.current * 2, RETRY_LAST)
+        : RETRY_FIRST;
       if (sent) {
         toast.success(
           sent === 1 ? "1 change synced" : `${sent} changes synced`
         );
       }
-      if (dropped) {
-        // These were rejected outright — the note was deleted elsewhere, or its
-        // folder is gone. Saying so is the only honest option; the edit is lost.
-        toast.error(
-          dropped === 1
-            ? "1 change could not be saved and was discarded"
-            : `${dropped} changes could not be saved and were discarded`,
-          { duration: 8000 }
+      if (copied) {
+        toast(
+          copied === 1
+            ? "A note was also changed on another device — your offline version was saved as a separate note"
+            : `${copied} notes were also changed on another device — your offline versions were saved as separate notes`,
+          { duration: 10000 }
         );
       }
-      if (remaining) {
+      if (kept) {
+        // Rejected outright, so repeating them is pointless — but the text is the
+        // user's, so it stays here as a device-only note that says what went wrong.
+        toast.error(
+          kept === 1
+            ? "The server refused 1 note — it is kept on this device"
+            : `The server refused ${kept} notes — they are kept on this device`,
+          { duration: 10000 }
+        );
+      }
+      if (stopped && !quiet && (await countQueued(owner))) {
         // Stopped on something retryable, so the queue is still intact. The bar
         // below keeps offering the retry.
         toast.error("Could not finish syncing — will try again");
@@ -78,11 +99,36 @@ const SyncStatus = () => {
   // Fires on mount when there is already a connection, and on every
   // offline → online flip. Deliberately not keyed on `pending`: a flush that
   // stopped on a retryable failure would then immediately re-run itself, which is
-  // a request loop rather than a retry. That case is the button below.
+  // a request loop rather than a retry.
   useEffect(() => {
     if (!owner || !online) return;
+    retryDelay.current = RETRY_FIRST;
     sync();
   }, [owner, online, sync]);
+
+  // That case waits its turn here instead. The "online" event is not enough on its
+  // own: it fires before a connection is really usable, and not at all when it was
+  // the server that was unreachable.
+  const waiting = pending > 0;
+  useEffect(() => {
+    if (!owner || !online || !waiting || syncing) return;
+    const timer = setTimeout(() => sync({ quiet: true }), retryDelay.current);
+    return () => clearTimeout(timer);
+  }, [owner, online, waiting, syncing, sync]);
+
+  useEffect(() => {
+    if (!owner || !online) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      warmOfflineCopy(owner, () => current).catch((error) =>
+        console.warn("Could not refresh the offline copy:", error)
+      );
+    }, WARM_DELAY);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [owner, online]);
 
   if (!owner) return null;
   if (online && pending === 0) return null;
@@ -111,7 +157,7 @@ const SyncStatus = () => {
         {online && pending > 0 && !syncing && (
           <button
             className="btn btn-ghost btn-xs gap-1"
-            onClick={sync}
+            onClick={() => sync()}
             type="button"
           >
             <RefreshCwIcon className="size-3" />
