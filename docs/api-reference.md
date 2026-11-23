@@ -76,6 +76,15 @@ It returns `201` with `{ "note": { … } }`. `GET /notes` lists all notes;
 fields as create. `encrypted: true` is permitted only when the user has enabled
 encrypted notes in preferences.
 
+Two optional fields make offline sync safe:
+
+- `clientId` on `POST /notes` (1–100 of `A–Z a–z 0–9 _ : . -`) identifies the
+  create. Sending the same one again returns the note it already made, with
+  `200` instead of `201`, and never a second note.
+- `baseUpdatedAt` on `PUT /notes/:id` is the `updatedAt` of the version that was
+  edited. If the note's text has changed since, the response is `409` with the
+  current `note` and nothing is written. Without it the last write wins.
+
 Folders use `GET`/`POST /folders` and `GET`/`PATCH`/`DELETE /folders/:id`.
 Create and rename accept `{ "name": "Work" }`. Deleting a nonempty folder
 returns `409`; move or delete its notes first.

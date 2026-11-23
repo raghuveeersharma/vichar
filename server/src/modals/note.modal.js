@@ -37,6 +37,14 @@ const noteShema = new mongoose.Schema(
       ref: "User",
       required: true,
     },
+    // The id the client gave this note before the server had one. It makes a
+    // create safe to repeat: a request whose reply was lost on a bad connection is
+    // sent again from the offline queue, and must find the note it already made
+    // rather than make a second one. Absent on notes created without it.
+    clientId: {
+      type: String,
+      maxlength: 100,
+    },
   },
   { timestamps: true } // This option adds createdAt and updatedAt timestamps to the schema
 );
@@ -47,6 +55,13 @@ noteShema.index({ owner: 1, createdAt: -1 });
 // that gate folder deletion. Kept alongside the index above rather than
 // replacing it: a query with no folder filter cannot use a prefix it skips.
 noteShema.index({ owner: 1, folder: 1, createdAt: -1 });
+// Enforces the "one note per clientId" rule under concurrency, where a lookup
+// alone would race. Partial, because most notes have no clientId and a plain
+// unique index would treat every one of those as the same missing value.
+noteShema.index(
+  { owner: 1, clientId: 1 },
+  { unique: true, partialFilterExpression: { clientId: { $type: "string" } } }
+);
 
 const Note = mongoose.model("Note", noteShema);
 export default Note;

@@ -57,8 +57,12 @@ async function signupAgent({
   email,
   password = "correct horse battery staple",
   authenticate = true,
+  // The app-wide limiter counts requests per IP across the whole file, so a test
+  // that sends many of them brings its own address.
+  ip,
 } = {}) {
   const agent = request.agent(app);
+  if (ip) agent.set("X-Forwarded-For", ip);
   const response = await agent
     .post("/api/auth/signup")
     .set("Origin", ORIGIN)
@@ -517,6 +521,81 @@ test("a user cannot read, update, or delete another user's note", async () => {
   const ownerRead = await owner.get(`/api/notes/${id}`);
   assert.equal(ownerRead.status, 200);
   assert.equal(ownerRead.body.title, "A note");
+});
+
+test("repeating a create with the same clientId returns the first note", async () => {
+  await Note.createIndexes(); // afterEach drops the database, indexes included
+  const agent = await signupAgent({
+    email: "replay@example.test",
+    ip: "198.19.0.1",
+  });
+  const send = (overrides) =>
+    agent
+      .post("/api/notes")
+      .set("Origin", ORIGIN)
+      .send(notePayload({ clientId: "local:abc-123", ...overrides }));
+
+  const first = await send();
+  const repeat = await send({ title: "Edited before the retry" });
+  assert.equal(first.status, 201);
+  assert.equal(repeat.status, 200);
+  assert.equal(repeat.body.note._id, first.body.note._id);
+  assert.equal(repeat.body.note.title, "A note");
+
+  const together = await Promise.all(
+    [1, 2, 3].map(() => send({ clientId: "local:racing" }))
+  );
+  assert.equal(new Set(together.map((r) => r.body.note._id)).size, 1);
+  assert.equal(await Note.countDocuments(), 2);
+
+  // The id is only unique within an account, and is not required at all.
+  const other = await signupAgent({
+    email: "replay-other@example.test",
+    ip: "198.19.0.1",
+  });
+  const theirs = await other
+    .post("/api/notes")
+    .set("Origin", ORIGIN)
+    .send(notePayload({ clientId: "local:abc-123" }));
+  assert.equal(theirs.status, 201);
+  for (let i = 0; i < 2; i += 1) {
+    const plain = await agent
+      .post("/api/notes")
+      .set("Origin", ORIGIN)
+      .send(notePayload());
+    assert.equal(plain.status, 201);
+  }
+  assert.equal((await send({ clientId: { $ne: null } })).status, 400);
+});
+
+test("an edit based on an outdated version is refused with the current note", async () => {
+  const agent = await signupAgent({
+    email: "conflict@example.test",
+    ip: "198.19.0.2",
+  });
+  const created = await agent
+    .post("/api/notes")
+    .set("Origin", ORIGIN)
+    .send(notePayload());
+  const { _id, updatedAt } = created.body.note;
+  const put = (body) =>
+    agent.put(`/api/notes/${_id}`).set("Origin", ORIGIN).send(notePayload(body));
+
+  const current = await put({ content: "<p>First</p>", baseUpdatedAt: updatedAt });
+  assert.equal(current.status, 200);
+
+  const outdated = await put({ content: "<p>Second</p>", baseUpdatedAt: updatedAt });
+  assert.equal(outdated.status, 409);
+  assert.equal(outdated.body.note.content, "<p>First</p>");
+
+  // The same edit delivered twice is not a conflict, and omitting the field
+  // keeps last-write-wins.
+  assert.equal(
+    (await put({ content: "<p>First</p>", baseUpdatedAt: updatedAt })).status,
+    200
+  );
+  assert.equal((await put({ content: "<p>Third</p>" })).status, 200);
+  assert.equal((await put({ baseUpdatedAt: "yesterday-ish" })).status, 400);
 });
 
 test("health and readiness probes distinguish a live process from a ready API", async () => {
