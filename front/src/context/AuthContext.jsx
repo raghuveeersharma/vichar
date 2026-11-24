@@ -49,14 +49,19 @@ export const AuthProvider = ({ children }) => {
         // the request would only fail. Trust the mirror and let the first real
         // API call sort it out — a dead cookie answers 401 and the interceptor
         // below signs the user out then.
-        if (navigator.onLine === false && readStoredSession()) return;
-        const res = await api.get("/auth/me");
+        const stored = readStoredSession();
+        if (navigator.onLine === false && stored) return;
+        // With a session to fall back on, a server that is slow to answer must not
+        // hold the saved notes behind a spinner. Without one there is nothing to
+        // show anyway, so wait as long as it takes.
+        const res = await api.get("/auth/me", stored ? { timeout: 8000 } : {});
         setUser(res.data.user);
       } catch (error) {
-        // A response — 401 — is an answer: the cookie is gone, so drop the
-        // session. A transport failure is not an answer, so the stored session
-        // stands and the app opens offline.
-        if (error.response) setUser(null);
+        // Only a 401 is an answer: the cookie is gone, so drop the session. A
+        // transport failure, a rate limit or a gateway error while the server wakes
+        // up says nothing about the session, so the stored one stands and the app
+        // opens on its saved notes instead of a login form that would fail too.
+        if (error.response?.status === 401) setUser(null);
       } finally {
         setChecking(false);
       }

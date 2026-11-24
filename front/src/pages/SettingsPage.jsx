@@ -425,7 +425,7 @@ const SettingsPage = () => {
       <ConfirmDialog
         open={deletionDialogOpen}
         title="Permanently delete your account?"
-        message="All notes, folders, encrypted data, queued offline changes, and this account will be deleted immediately. This cannot be undone."
+        message="All notes, folders, encrypted data, queued offline changes, notes kept only on this device, and this account will be deleted immediately. This cannot be undone."
         confirmLabel="Delete permanently"
         onConfirm={handleDeleteAccount}
         onClose={() => setDeletionDialogOpen(false)}
