@@ -91,3 +91,25 @@ test("open new-folder dialog has no automatically detectable accessibility viola
   await expect(page.locator("dialog[open]")).toBeVisible();
   expect((await scan(page)).violations).toEqual([]);
 });
+
+for (const colorScheme of ["dark", "light"]) {
+  test(`device-only notes have no automatically detectable accessibility violations (${colorScheme})`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    await page.goto("/create");
+    await page.getByPlaceholder("enter note title").fill("Local");
+    await page.locator(".tiptap").click();
+    await page.keyboard.type("text");
+    await page.getByLabel("Save to server").uncheck();
+    expect((await scan(page)).violations).toEqual([]);
+
+    await page.getByRole("button", { name: "create note", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Save to server" })).toBeVisible();
+    // The confirmation toast is transient and fades, which skews contrast.
+    await expect(page.getByRole("status")).toHaveCount(0, { timeout: 10_000 });
+    expect((await scan(page)).violations).toEqual([]);
+
+    await page.getByRole("link", { name: /Local/ }).click();
+    await expect(page.getByText("This device only")).toBeVisible();
+    expect((await scan(page)).violations).toEqual([]);
+  });
+}
