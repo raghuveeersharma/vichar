@@ -28,10 +28,10 @@ npm run dev        # local Vite server
 npm run build      # production bundle in dist/
 npm run preview    # serve the built bundle locally
 npm run lint       # ESLint
-npm run test:a11y  # Playwright + axe checks (requires Chromium)
+npm run test:a11y  # all Playwright tests: accessibility, theme, offline (requires Chromium)
 ```
 
-Install the browser once before running accessibility tests locally:
+Install the browser once before running these tests locally:
 
 ```bash
 npx playwright install chromium
@@ -55,8 +55,14 @@ API responses, so cookie-protected data cannot outlive its authorization.
 Encrypted note bodies are deliberately withheld from IndexedDB; they require a
 network connection to read and edit.
 
+See [offline-architecture.md](../docs/offline-architecture.md) for how reading,
+syncing and device-only notes work offline.
+
 ## Testing boundaries
 
 `tests/accessibility.spec.js` checks public account pages for automatically
-detectable WCAG 2/2.1 AA issues. It complements, but does not replace, manual
-keyboard, screen-reader, editor, offline, PWA-install, and device testing.
+detectable WCAG 2/2.1 AA issues, and `tests/accessibility-app.spec.js` does the
+same for the signed-in pages. `tests/offline.spec.js` covers offline and
+device-only notes against a simulated API. They complement, but do not replace,
+manual keyboard, screen-reader, editor, PWA-install, and device testing. They run
+on the dev server, which has no service worker.

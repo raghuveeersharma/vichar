@@ -118,12 +118,13 @@ npm run dev        # vite dev server
 npm run build      # production build → dist/
 npm run preview    # serve the production build
 npm run lint       # eslint .
+npm run test:a11y  # all browser tests: accessibility, theme, offline (needs Chromium)
 ```
 
 `npm test` in `server/` runs API integration tests against an ephemeral MongoDB. They
 cover CSRF origin enforcement, cookie authentication, rich-text sanitisation,
-and note tenant isolation. CI runs those tests plus the frontend lint and build
-on every pull request and push.
+note tenant isolation, and safe replay of offline changes. CI runs those tests
+plus the frontend lint, build and browser tests on every pull request and push.
 
 ## Rich-text safety policy
 
@@ -264,4 +265,5 @@ Notable decisions:
 
 - The directories `server/src/modals/` and `server/src/middlewear/` are misspelled — match the existing spelling in imports.
 - Note content is HTML, not plain text: never render it with `{note.content}` (use `htmlToText`), and never check emptiness with `content.trim()` (an empty document serialises to `<p></p>` — use `isEmptyHtml`).
+- See [docs/offline-architecture.md](docs/offline-architecture.md) for how offline reading, syncing and device-only notes work, and [docs/offline-changes.md](docs/offline-changes.md) for the plan and changes behind them.
 - See [CLAUDE.md](CLAUDE.md) for the fuller architectural rationale behind these constraints.

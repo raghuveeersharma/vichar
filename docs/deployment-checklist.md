@@ -5,8 +5,9 @@ Use this for every production environment and release.
 ## Before first deploy
 
 - [ ] Provision MongoDB and create its indexes by starting the API against the
-  production database. Confirm the notes owner/date and owner/folder/date
-  indexes plus the case-insensitive unique folder-name index exist.
+  production database. Confirm the notes owner/date, owner/folder/date and
+  unique owner/clientId indexes plus the case-insensitive unique folder-name
+  index exist.
 - [ ] Set `MONGODB_URI`, `JWT_SECRET`, exact `CORS_ORIGIN`, SMTP values, and
   `NODE_ENV=production` in the host secret store.
 - [ ] Generate and escrow `NOTE_ENCRYPTION_KEY` if encrypted notes will be
@@ -26,12 +27,15 @@ Use this for every production environment and release.
 ## Release and rollback
 
 - [ ] Run backend tests, frontend lint/build, and automated accessibility checks.
-- [ ] Deploy the API and frontend, then run the
+- [ ] Deploy the API first, then the frontend: offline sync relies on
+  [API support](offline-changes.md#deploying). Then run the
   [deployment smoke check](deployment-smoke-checks.md) with a dedicated
   least-privilege account.
 - [ ] Verify a secure cookie login, a PWA update, email delivery, and one
   encrypted-note read/write if encryption is enabled.
 - [ ] Monitor JSON error logs and `/ready` after traffic is switched.
 - [ ] If rollback is necessary, restore the previous API/frontend artifacts
-  first. Do not change `NOTE_ENCRYPTION_KEY`; use the matching key for any
-  database restoration and follow the recovery runbook.
+  first. A frontend from before device-only notes would delete them; see
+  [offline-changes.md](offline-changes.md#deploying). Do not change
+  `NOTE_ENCRYPTION_KEY`; use the matching key for any database restoration and
+  follow the recovery runbook.

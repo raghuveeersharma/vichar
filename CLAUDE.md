@@ -18,6 +18,7 @@ There is no root `package.json` or workspace tooling. Install and run each packa
 npm install
 npm run dev        # nodemon src/index.js
 npm start          # node src/index.js
+npm test           # node --test: API integration tests, ephemeral MongoDB
 
 # Frontend (from front/)
 npm install
@@ -25,9 +26,10 @@ npm run dev        # vite dev server
 npm run build      # vite build
 npm run preview    # serve the production build
 npm run lint       # eslint .
+npm run test:a11y  # playwright test: every browser suite, not only accessibility
 ```
 
-There are no tests in either package — `server`'s `test` script is the npm default stub.
+The browser tests mock the API and start their own dev server on port 4173. `tests/offline.spec.js` covers offline and device-only notes; run it after touching `libs/`, `useCachedQuery` or `SyncStatus`.
 
 ## Environment
 
@@ -188,6 +190,8 @@ Read the key lazily (as `noteCrypto.js` does), never at module top level: `index
 
 `vercel.json`'s catch-all rewrite does not shadow `/sw.js` or `/manifest.webmanifest` — Vercel checks the filesystem before applying rewrites. Any other host needs the same behaviour, or the browser is served `index.html` where it expects the worker and registration fails.
 
+The next three sections are the rules for the offline code. [docs/offline-architecture.md](docs/offline-architecture.md) explains how the parts fit together, and [docs/offline-changes.md](docs/offline-changes.md) why they were built this way.
+
 **Reads are cache-first, and the cache is app state — not the service worker.** [useCachedQuery.js](front/src/hooks/useCachedQuery.js) reads a stored copy from IndexedDB, renders it, and only then decides whether the network is worth asking; inside a 30-second stale window (60 for folders) it is not, which is what stops ordinary navigation from re-requesting lists the user just looked at. The same mechanism is what makes the app work offline. Rules that hold it together:
 
 - **No API response goes into the Cache API, ever.** A cached *response* is replayed to whoever holds the tab next, outliving the cookie that authorised it. An entry in [libs/cache.js](front/src/libs/cache.js) is instead stamped with the owner it was fetched for, only ever read back for that same owner, and destroyed on logout. Adding a `runtimeCaching` rule for `VITE_SERVER_URL` to [vite.config.js](front/vite.config.js) would reintroduce exactly the problem this design avoids.
@@ -211,7 +215,7 @@ Read the key lazily (as `noteCrypto.js` does), never at module top level: `index
 - **Creates are idempotent.** The local id is sent as `clientId`, unique per owner in Mongo, so a create whose reply was lost returns the existing note (200, not 201) when replayed. Never queue a create without it.
 - **Queued edits carry `baseUpdatedAt`.** If the note changed elsewhere since, the server answers 409 with the current note; the client takes that version and saves the offline text as a separate "(offline edit)" note. Direct online saves omit it and stay last-write-wins.
 - **Items can change while they are being sent.** `updateItem` bumps `rev`, and `settleItem` only removes an item whose `rev` is the one that was sent — otherwise it becomes the follow-up write still owed. Do not go back to list-then-delete.
-- **The flush is never re-run immediately on failure.** `SyncStatus` flushes on mount and on the offline→online transition; a flush that stopped is retried on a timer that doubles from 15 seconds to 5 minutes, or by the retry button. One tab sends at a time, via `navigator.locks`.
+- **The flush is never re-run immediately on failure.** `SyncStatus` flushes on mount and on the offline→online transition; a flush that stopped is retried on a timer whose wait doubles up to 5 minutes, or by the retry button. One tab sends at a time, via `navigator.locks`.
 - **IndexedDB is treated as optional.** [libs/idb.js](front/src/libs/idb.js) resolves a fallback instead of rejecting, because private windows, storage eviction and locked-down iOS all make it unavailable. A cache that cannot open degrades to no cache, never to a broken app — so no call site handles a storage error.
 
 **Dictation is browser-native, and only finalised speech reaches the document.** [useSpeechToText.js](front/src/hooks/useSpeechToText.js) wraps `window.SpeechRecognition ?? window.webkitSpeechRecognition` in continuous + interim mode and hands the editor nothing but completed phrases; there is no backend route, no dependency and no key, which is the whole reason this feature is free where `/api/ai` is metered. Six rules hold it together:

@@ -32,7 +32,7 @@ This list reflects the current implementation and project documentation review.
 
 - [x] Add route-level code splitting / lazy loading. Route pages and editor code now load on demand.
 - [ ] Add automated accessibility checks and manually test keyboard, screen-reader, contrast, dialog, and editor behaviour. Automated axe checks now cover the public account routes, the signed-in pages (home, create, note editor, folder, settings) and the open confirm/folder dialogs, with the API mocked; manual keyboard, screen-reader, contrast and device testing remains before launch.
-- [ ] Add browser/device testing for offline mode, PWA installation, service-worker updates, and speech recognition.
+- [ ] Add browser/device testing for offline mode, PWA installation, service-worker updates, and speech recognition. Automated tests now cover offline notes, syncing and device-only notes in Chromium with the API mocked; the service worker, real devices and speech recognition remain.
 - [x] Make offline limitations visible to users: encrypted notes cannot be edited offline; AI editing and dictation need a connection.
 
 ## Documentation cleanup
