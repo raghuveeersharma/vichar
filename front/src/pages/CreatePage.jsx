@@ -31,6 +31,9 @@ const CreatePage = () => {
   // Which of the two submit buttons is in flight — not a plain boolean, so only
   // the clicked button shows a spinner while both stay disabled.
   const [submitting, setSubmitting] = useState(null);
+  // On by default: a note kept only here has no backup, so that has to be a choice
+  // rather than what happens to someone who did not notice the checkbox.
+  const [saveToServer, setSaveToServer] = useState(true);
   const loading = submitting !== null;
   const navigate = useNavigate();
 
@@ -50,18 +53,21 @@ const CreatePage = () => {
       // page it navigates to below already has it and does not refetch. With no
       // connection it is queued instead and sent on reconnect — `queued` says
       // which happened, because "saved" means something different in each case.
-      const { queued } = await saveNote(user._id, {
+      const { queued, localOnly } = await saveNote(user._id, {
         title,
         content,
         folder,
         encrypted,
+        saveToServer,
       });
       toast.success(
-        queued
-          ? "Saved on this device — it will sync when you're back online"
-          : encrypted
-            ? "Encrypted note created successfully"
-            : "Note created successfully"
+        localOnly
+          ? "Saved on this device only"
+          : queued
+            ? "Saved on this device — it will sync when you're back online"
+            : encrypted
+              ? "Encrypted note created successfully"
+              : "Note created successfully"
       );
       // Back to the folder the note went into, so a note created from a folder
       // page lands somewhere it is actually visible. Unfiled notes go home, where
@@ -153,7 +159,30 @@ const CreatePage = () => {
                     placeholder="enter note content"
                   />
                 </div>
-                {canEncrypt && !isOnline && (
+                <div className="form-control mb-4">
+                  <label className="label cursor-pointer justify-start gap-3">
+                    <input
+                      type="checkbox"
+                      className="checkbox-primary checkbox checkbox-sm"
+                      checked={saveToServer}
+                      onChange={(e) => setSaveToServer(e.target.checked)}
+                      disabled={loading}
+                      aria-describedby="save-to-server-hint"
+                    />
+                    <span className="label-text">Save to server</span>
+                  </label>
+                  <p
+                    id="save-to-server-hint"
+                    className="px-1 text-xs text-base-content/70"
+                  >
+                    {!saveToServer
+                      ? "Stays only on this device, with no backup. You can save it to the server later; logging out deletes it."
+                      : isOnline
+                        ? "Available on all your devices."
+                        : "You're offline — it will be sent when you reconnect."}
+                  </p>
+                </div>
+                {canEncrypt && saveToServer && !isOnline && (
                   <div
                     className="alert mb-4 border border-warning/30 bg-warning/10 text-warning-content"
                     role="status"
@@ -169,7 +198,9 @@ const CreatePage = () => {
                     onto one line. The encrypted action is the outline variant:
                     it is the deliberate choice, not the default one. */}
                 <div className="card-actions flex-wrap justify-end gap-2">
-                  {canEncrypt && (
+                  {/* Encrypting is done by the server, so a note that stays here
+                      cannot be. */}
+                  {canEncrypt && saveToServer && (
                     <Button
                       type="button"
                       variant="outline-primary"

@@ -8,7 +8,9 @@ import {
   CopyIcon,
   LoaderIcon,
   LockIcon,
+  SmartphoneIcon,
   Trash2,
+  UploadCloudIcon,
 } from "lucide-react";
 import toast from "react-hot-toast";
 import RichTextEditor from "../components/RichTextEditor";
@@ -18,9 +20,16 @@ import ConfirmDialog from "../components/ConfirmDialog";
 import FolderSelect from "../components/FolderSelect";
 import OfflineNotice from "../components/OfflineNotice";
 import { UNFILED } from "../libs/folders";
-import { deleteNote, isOfflineRefusal, updateNote } from "../libs/notes";
+import {
+  deleteNote,
+  isOfflineRefusal,
+  publishNote,
+  reportPublish,
+  resolveNoteId,
+  updateNote,
+} from "../libs/notes";
 import useCachedQuery from "../hooks/useCachedQuery";
-import { noteKey } from "../libs/cache";
+import { hasWithheldContent, noteKey, onCacheChange } from "../libs/cache";
 import { isLocalId } from "../libs/outbox";
 import { useAuth } from "../context/auth-context";
 import useOnline from "../hooks/useOnline";
@@ -31,7 +40,9 @@ const NoteDetailPage = () => {
   const { user } = useAuth();
   const owner = user?._id;
   const isOnline = useOnline();
-  const [saving, setSaving] = useState(false);
+  // Which submit button is in flight: "save", "publish" or null.
+  const [submitting, setSubmitting] = useState(null);
+  const saving = submitting !== null;
   const [copied, setCopied] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
@@ -42,6 +53,7 @@ const NoteDetailPage = () => {
   const {
     data: fetched,
     loading,
+    revalidating,
     offline,
   } = useCachedQuery(
     noteKey(id),
@@ -95,6 +107,25 @@ const NoteDetailPage = () => {
       folder: fetched.folder ?? UNFILED,
     });
   }, [fetched, dirty]);
+
+  // A note opened under its local id gets a real one when the queue sends it. Follow
+  // it there, so a reload or a shared link works — but not while there are unsaved
+  // edits: moving would remount the editor under the user's cursor, and saving finds
+  // the new id by itself.
+  useEffect(() => {
+    if (!owner || !isLocalId(id) || dirty) return;
+    let alive = true;
+    const follow = async () => {
+      const current = await resolveNoteId(owner, id);
+      if (alive && current !== id) navigate(`/note/${current}`, { replace: true });
+    };
+    follow();
+    const unsubscribe = onCacheChange(follow);
+    return () => {
+      alive = false;
+      unsubscribe();
+    };
+  }, [owner, id, dirty, navigate]);
 
   // Flip the button back to "Copy" on its own so there is nothing to reset by
   // hand; the cleanup covers navigating away mid-timer.
@@ -153,7 +184,7 @@ const NoteDetailPage = () => {
     }
   };
 
-  const handelSubmit = async (e, id) => {
+  const handelSubmit = async (e, id, { publish = false } = {}) => {
     e.preventDefault();
     if (fetched?.isEncrypted && !isOnline) {
       toast.error("An encrypted note can only be edited while you're online");
@@ -163,24 +194,32 @@ const NoteDetailPage = () => {
       toast.error("All fields are required");
       return;
     }
-    setSaving(true);
+    setSubmitting(publish ? "publish" : "save");
     try {
-      const { title, content, folder, isEncrypted } = data;
+      const { title, content, folder, isEncrypted, updatedAt } = data;
       // Patches the saved note into every cached listing, so the home page this
       // navigates to shows the edit without asking for the list again. Offline the
       // edit is queued — except for an encrypted note, which is refused rather
       // than held as plaintext until it can be sent.
-      const { queued } = await updateNote(owner, id, {
+      const { note, queued, localOnly } = await updateNote(owner, id, {
         title,
         content,
         folder,
         isEncrypted,
+        baseUpdatedAt: updatedAt,
       });
-      toast.success(
-        queued
-          ? "Saved on this device — it will sync when you're back online"
-          : "Note updated successfully"
-      );
+      if (publish) {
+        // Saved first, so what goes to the server is what is on screen.
+        reportPublish(await publishNote(owner, note._id));
+      } else {
+        toast.success(
+          localOnly
+            ? "Saved on this device only"
+            : queued
+              ? "Saved on this device — it will sync when you're back online"
+              : "Note updated successfully"
+        );
+      }
       navigate("/"); // only on success, so a failed save keeps the user's edits
     } catch (error) {
       console.error("Error updating note:", error);
@@ -192,10 +231,12 @@ const NoteDetailPage = () => {
         toast.error("Failed to update note");
       }
     } finally {
-      setSaving(false);
+      setSubmitting(null);
     }
   };
-  if (loading) {
+  // The cached copy of an encrypted note has no body. While the real one is on its
+  // way that is a loading state, not the locked screen further down.
+  if (loading || (revalidating && hasWithheldContent(fetched))) {
     return (
       <div className="flex min-h-[calc(100vh-var(--navbar-h))] items-center justify-center">
         <LoaderIcon className="size-10 animate-spin text-primary" />
@@ -305,7 +346,26 @@ const NoteDetailPage = () => {
                     Encrypted
                   </span>
                 )}
+                {fetched.localOnly && (
+                  <span className="badge badge-ghost gap-1 align-middle text-xs font-normal">
+                    <SmartphoneIcon className="size-3" />
+                    This device only
+                  </span>
+                )}
+                {fetched.pending && (
+                  <span className="badge badge-ghost gap-1 align-middle text-xs font-normal">
+                    <CloudOffIcon className="size-3" />
+                    Unsynced
+                  </span>
+                )}
               </h1>
+              {fetched.localOnly && (
+                <p className="mb-4 text-sm text-base-content/70">
+                  {fetched.syncError
+                    ? `The server did not accept this note: ${fetched.syncError}. It is kept on this device.`
+                    : "This note is not on the server. It has no backup, and logging out deletes it."}
+                </p>
+              )}
               {offlineEncryptedEdit && (
                 <div className="alert mb-4 border border-warning/30 bg-warning/10 text-warning-content" role="status">
                   <CloudOffIcon className="size-5 shrink-0" />
@@ -350,14 +410,25 @@ const NoteDetailPage = () => {
                     disabled={offlineEncryptedEdit}
                   />
                 </div>
-                <div className="card-actions justify-end">
+                <div className="card-actions flex-wrap justify-end gap-2">
+                  {fetched.localOnly && (
+                    <Button
+                      variant="outline-primary"
+                      icon={UploadCloudIcon}
+                      loading={submitting === "publish"}
+                      disabled={saving}
+                      onClick={(e) => handelSubmit(e, id, { publish: true })}
+                    >
+                      Save to server
+                    </Button>
+                  )}
                   <Button
                     type="submit"
                     variant="primary"
-                    loading={saving}
-                    disabled={offlineEncryptedEdit}
+                    loading={submitting === "save"}
+                    disabled={saving || offlineEncryptedEdit}
                   >
-                    {saving ? "Saving..." : "Save Changes"}
+                    {submitting === "save" ? "Saving..." : "Save Changes"}
                   </Button>
                 </div>
               </form>

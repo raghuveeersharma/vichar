@@ -73,6 +73,22 @@ async function resolveFolder(value, owner) {
   return { folder: value };
 }
 
+const CLIENT_ID = /^[\w:.-]{1,100}$/;
+
+// The note an earlier attempt at this same create already produced, if any.
+function findByClientId(owner, clientId) {
+  return Note.findOne({ owner, clientId }).populate("folder", "name");
+}
+
+// 200 rather than 201 tells the client nothing was created by this request, so it
+// knows to check whether its queued copy was edited after the first attempt.
+function sendExistingNote(res, note, owner) {
+  return res.status(200).json({
+    message: "Note already created",
+    note: toClientNote(note, readableContent(note, owner)),
+  });
+}
+
 export async function getAllNotes(req, res) {
   try {
     const owner = req.user._id;
@@ -115,7 +131,7 @@ export async function getAllNotes(req, res) {
 
 export async function createNote(req, res) {
   try {
-    const { title, content, encrypted, folder } = req.body ?? {};
+    const { title, content, encrypted, folder, clientId } = req.body ?? {};
     const titleResult = normalizedText(title, {
       label: "Note title",
       maxLength: LIMITS.noteTitle,
@@ -128,12 +144,24 @@ export async function createNote(req, res) {
     if (encrypted !== undefined && typeof encrypted !== "boolean") {
       return res.status(400).json({ message: "encrypted must be true or false" });
     }
+    if (
+      clientId !== undefined &&
+      (typeof clientId !== "string" || !CLIENT_ID.test(clientId))
+    ) {
+      return res.status(400).json({ message: "clientId is not valid" });
+    }
 
     const safeContent = sanitizeRichText(contentResult.value);
     if (!safeContent.trim()) {
       return res.status(400).json({ message: "Note content is not allowed" });
     }
     const owner = req.user._id;
+    // Before the folder check: a repeat of a create that succeeded must succeed
+    // again, even if its folder has been deleted in the meantime.
+    if (clientId) {
+      const existing = await findByClientId(owner, clientId);
+      if (existing) return sendExistingNote(res, existing, owner);
+    }
     // Omitting `folder` creates an unfiled note, so every existing client keeps
     // working untouched.
     const resolved = await resolveFolder(folder, owner);
@@ -164,13 +192,25 @@ export async function createNote(req, res) {
         return res.status(503).json({ message: unavailable });
       }
     }
-    const newNote = await Note.create({
-      title: titleResult.value,
-      content: shouldEncrypt ? encryptContent(safeContent, owner) : safeContent,
-      isEncrypted: shouldEncrypt,
-      folder: resolved.folder,
-      owner,
-    });
+    let newNote;
+    try {
+      newNote = await Note.create({
+        title: titleResult.value,
+        content: shouldEncrypt ? encryptContent(safeContent, owner) : safeContent,
+        isEncrypted: shouldEncrypt,
+        folder: resolved.folder,
+        owner,
+        clientId,
+      });
+    } catch (error) {
+      // Two attempts arrived together and the other one won the unique index.
+      const existing =
+        error.code === 11000 && clientId
+          ? await findByClientId(owner, clientId)
+          : null;
+      if (!existing) throw error;
+      return sendExistingNote(res, existing, owner);
+    }
     res.status(201).json({
       message: "Note created successfully",
       note: toClientNote(newNote, safeContent),
@@ -220,7 +260,7 @@ export async function updateNoteById(req, res) {
   try {
     const { id } = req.params;
     const body = req.body ?? {};
-    const { title, content } = body;
+    const { title, content, baseUpdatedAt } = body;
     if (!mongoose.isValidObjectId(id)) {
       return res.status(404).json({ message: "Note not found" });
     }
@@ -233,6 +273,12 @@ export async function updateNoteById(req, res) {
     if (invalid) {
       return res.status(invalid.status ?? 400).json({ message: invalid.error });
     }
+    if (
+      baseUpdatedAt !== undefined &&
+      (typeof baseUpdatedAt !== "string" || Number.isNaN(Date.parse(baseUpdatedAt)))
+    ) {
+      return res.status(400).json({ message: "baseUpdatedAt must be a date" });
+    }
 
     const safeContent = sanitizeRichText(contentResult.value);
     if (!safeContent.trim()) {
@@ -242,9 +288,29 @@ export async function updateNoteById(req, res) {
     // Read the stored flag first: an encrypted note stays encrypted no matter
     // what the client sends, so an edit can never silently write the body back
     // as plaintext. Both queries filter on owner, so the isolation rule holds.
-    const existing = await Note.findOne({ _id: id, owner }).select("isEncrypted");
+    const existing = await Note.findOne({ _id: id, owner }).populate(
+      "folder",
+      "name"
+    );
     if (!existing) {
       return res.status(404).json({ message: "Note not found" });
+    }
+    // An edit made offline says which version it started from. If the note has
+    // moved on since — edited on another device — applying it would silently erase
+    // that newer text, so the client gets the current note back and decides. Text
+    // that already matches is not a conflict: it is this same edit arriving twice.
+    // Clients that send no `baseUpdatedAt` keep last-write-wins.
+    if (
+      baseUpdatedAt !== undefined &&
+      Date.parse(baseUpdatedAt) !== existing.updatedAt.getTime()
+    ) {
+      const current = readableContent(existing, owner);
+      if (existing.title !== titleResult.value || current !== safeContent) {
+        return res.status(409).json({
+          message: "This note was changed on another device",
+          note: toClientNote(existing, current),
+        });
+      }
     }
     if (existing.isEncrypted) {
       const unavailable = encryptionUnavailableReason();

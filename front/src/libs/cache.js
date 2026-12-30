@@ -18,6 +18,16 @@ export const noteKey = (id) => `note:${id}`;
 export const FOLDERS = "folders";
 
 const NOTE_LIST_PREFIX = "notes:";
+const NOTE_PREFIX = "note:";
+
+export const isNoteList = (name) => name.startsWith(NOTE_LIST_PREFIX);
+export const isSingleNote = (name) => name.startsWith(NOTE_PREFIX);
+
+// Older than any query's stale window. Data known to be out of date is backdated by
+// this much rather than dropped, so it is refetched at the first opportunity but is
+// still there to show when there is no connection to refetch with.
+const EXPIRED_AGE = 5 * 60_000;
+const expired = (updatedAt) => Math.min(updatedAt, Date.now() - EXPIRED_AGE);
 
 const recordKey = (owner, name) => `${owner}|${name}`;
 
@@ -38,6 +48,12 @@ function forStorage(value) {
   }
   return value;
 }
+
+/** Whether any body in here was withheld from disk, so this copy is incomplete. */
+export const hasWithheldContent = (value) =>
+  Array.isArray(value)
+    ? value.some((note) => note?.contentCached === false)
+    : value?.contentCached === false;
 
 /**
  * The inverse of what `forStorage` took away, for the one case where it matters:
@@ -77,16 +93,21 @@ export function onCacheChange(listener) {
   return () => listeners.delete(listener);
 }
 
-function announce(names) {
+function announce(names, { revalidate = false } = {}) {
   if (!names.length) return;
   for (const listener of listeners) {
     try {
-      listener(names);
+      listener(names, { revalidate });
     } catch (error) {
       console.warn("Cache listener failed:", error);
     }
   }
 }
+
+// Counts note writes, so a fetch can tell that one happened while it was in flight
+// and that its response may predate it.
+let writes = 0;
+export const writeCount = () => writes;
 
 // ---------------------------------------------------------------------------
 // Entries
@@ -120,11 +141,9 @@ export async function writeEntry(owner, name, data, updatedAt = Date.now()) {
   );
 }
 
-export async function dropEntry(owner, name) {
-  if (!owner) return;
-  await withStore(ENTRY_STORE, "readwrite", (store) =>
-    store.delete(recordKey(owner, name))
-  );
+/** Stores a response fetched outside a mounted query, and tells the mounted ones. */
+export async function publishEntry(owner, name, data) {
+  await writeEntry(owner, name, data);
   announce([name]);
 }
 
@@ -149,7 +168,7 @@ async function allEntries(owner) {
 // do not partition it — so a new note always belongs there. A folder-scoped list
 // only takes it when the folder actually matches, and `notes:unfiled` only when
 // the note has no folder at all.
-function listAccepts(name, note) {
+export function listAccepts(name, note) {
   if (name === NOTES_ALL) return true;
   const scope = name.slice(NOTE_LIST_PREFIX.length);
   if (scope === "unfiled") return !note.folder;
@@ -166,12 +185,15 @@ function listAccepts(name, note) {
  * reload with no request at all.
  *
  * Folder note counts are the exception: they are derived, so the folder entry is
- * dropped and recomputed by the server on the next load rather than adjusted here.
+ * expired and recomputed by the server on the next load rather than adjusted here.
+ * Expired, not dropped — offline there is no next load, and dropping it would take
+ * every folder off the screen after the first offline write.
  */
 export async function syncNoteCaches(owner, { note, removeId } = {}) {
   if (!owner) return;
   const targetId = removeId ?? note?._id;
   if (!targetId) return;
+  writes += 1;
 
   const touched = [];
   for (const record of await allEntries(owner)) {
@@ -207,12 +229,39 @@ export async function syncNoteCaches(owner, { note, removeId } = {}) {
   touched.push(noteKey(targetId));
 
   // A note moving in or out of a folder changes that folder's count.
-  await withStore(ENTRY_STORE, "readwrite", (store) =>
-    store.delete(recordKey(owner, FOLDERS))
-  );
+  const folders = await readEntry(owner, FOLDERS);
+  if (folders) {
+    await writeEntry(owner, FOLDERS, folders.data, expired(folders.updatedAt));
+  }
   touched.push(FOLDERS);
 
   announce(touched);
+}
+
+/**
+ * Marks every listing out of date and has the mounted ones refetch. For after a
+ * flush, when the server's view has changed in ways the patches above only
+ * approximate — folder counts, sanitised bodies, edits it refused.
+ */
+export async function expireListings(owner) {
+  if (!owner) return;
+  const names = [];
+  for (const { name, data, updatedAt } of await allEntries(owner)) {
+    if (!isNoteList(name) && name !== FOLDERS) continue;
+    await writeEntry(owner, name, data, expired(updatedAt));
+    names.push(name);
+  }
+  announce(names, { revalidate: true });
+}
+
+/** The first cached copy of a note matching `predicate`, from any listing. */
+export async function findCachedNote(owner, predicate) {
+  for (const { name, data } of await allEntries(owner)) {
+    const notes = isNoteList(name) ? data : isSingleNote(name) ? [data] : [];
+    const match = Array.isArray(notes) && notes.find((n) => n && predicate(n));
+    if (match) return match;
+  }
+  return null;
 }
 
 /**

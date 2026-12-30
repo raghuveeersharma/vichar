@@ -4,12 +4,14 @@ import {
   FolderIcon,
   LockIcon,
   PenBoxIcon,
+  SmartphoneIcon,
   Trash2Icon,
+  UploadCloudIcon,
 } from "lucide-react";
 import { Link } from "react-router";
 import { formatDate } from "../libs/utils";
 import { htmlToText } from "../libs/html";
-import { deleteNote } from "../libs/notes";
+import { deleteNote, publishNote, reportPublish } from "../libs/notes";
 import toast from "react-hot-toast";
 import Button from "./Button";
 import ConfirmDialog from "./ConfirmDialog";
@@ -20,6 +22,21 @@ import { useAuth } from "../context/auth-context";
 const NoteCard = ({ note, setNotes, showFolder = true }) => {
   const { user } = useAuth();
   const [confirming, setConfirming] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+
+  // The card itself is updated through the cache, which every mounted listing
+  // follows, so there is no `setNotes` call to make here.
+  const handlePublish = async () => {
+    setPublishing(true);
+    try {
+      reportPublish(await publishNote(user?._id, note._id));
+    } catch (error) {
+      console.error("Error saving note to the server:", error);
+      toast.error("Failed to save note to the server");
+    } finally {
+      setPublishing(false);
+    }
+  };
 
   const handelDelete = async () => {
     try {
@@ -119,9 +136,44 @@ const NoteCard = ({ note, setNotes, showFolder = true }) => {
                   unsynced
                 </span>
               )}
+              {/* Never sent, by choice — or because the server refused it, in which
+                  case the reason is worth more than the label. */}
+              {note.localOnly && (
+                <span
+                  className={`badge badge-sm gap-1 font-normal ${
+                    note.syncError ? "badge-error badge-outline" : "badge-ghost"
+                  }`}
+                  title={
+                    note.syncError
+                      ? `Not on the server: ${note.syncError}`
+                      : "Saved only on this device"
+                  }
+                >
+                  <SmartphoneIcon className="size-3" />
+                  {note.syncError ? "not synced" : "this device"}
+                </span>
+              )}
             </span>
             <div className="flex items-center gap-1">
-              <PenBoxIcon className="size-4 text-info/70" />
+              {note.localOnly ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  square
+                  icon={UploadCloudIcon}
+                  iconClassName="text-primary"
+                  loading={publishing}
+                  aria-label="Save to server"
+                  title="Save to server"
+                  className="border border-base-content/10 bg-base-300/70"
+                  onClick={(e) => {
+                    e.preventDefault(); // the card is a Link — see below
+                    handlePublish();
+                  }}
+                />
+              ) : (
+                <PenBoxIcon className="size-4 text-info/70" />
+              )}
               {/* Solid-ish rather than glass: a translucent button on a
                   translucent card washes out into it. */}
               <Button
